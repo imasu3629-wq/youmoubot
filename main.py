@@ -855,14 +855,14 @@ def board_messages(entry: dict) -> list[int]:
 
 
 async def post_board(entry: dict) -> bool:
-    """下の順位の画像から1枚ずつ投稿し、1〜25位をいちばん下にする。枚数が同じなら前の投稿を書き換える。投稿IDが変わったら True。"""
+    """1〜25位から順に1枚ずつ投稿し、1位をいちばん上にする。枚数が同じなら前の投稿を書き換える。投稿IDが変わったら True。"""
     kind = entry["kind"]
     channel = bot.get_channel(entry["channel"]) or await bot.fetch_channel(entry["channel"])
-    files = (await asyncio.to_thread(build_board_files, kind))[::-1]
+    files = await asyncio.to_thread(build_board_files, kind)
     content = f"🕐 最終更新: <t:{int(time.time())}:R>（毎日0時・日本時間に自動更新）"
     if kind.startswith("m_"):
         content += f"\n📅 {current_month()} の記録（毎月1日にリセット）"
-    contents = [""] * (len(files) - 1) + [content]
+    contents = [content] + [""] * (len(files) - 1)
     old = board_messages(entry)
     if len(old) == len(files):
         try:
@@ -870,7 +870,7 @@ async def post_board(entry: dict) -> bool:
                 await channel.get_partial_message(mid).edit(content=c, attachments=[f])
             return False
         except discord.NotFound:
-            files = (await asyncio.to_thread(build_board_files, kind))[::-1]
+            files = await asyncio.to_thread(build_board_files, kind)
     for mid in old:
         try:
             await channel.get_partial_message(mid).delete()
