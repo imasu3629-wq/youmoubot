@@ -849,21 +849,37 @@ def build_board_files(kind: str) -> list[discord.File]:
     return files
 
 
+def board_messages(entry: dict) -> list[int]:
+    """ランキングの投稿ID（投稿した順）。前の形式（1投稿に全画像）の "message" も読む。"""
+    return entry.get("messages") or ([entry["message"]] if entry.get("message") else [])
+
+
 async def post_board(entry: dict) -> bool:
-    """ランキングを投稿、または前の投稿を書き換える。投稿IDが変わったら True。"""
+    """下の順位の画像から1枚ずつ投稿し、1〜25位をいちばん下にする。枚数が同じなら前の投稿を書き換える。投稿IDが変わったら True。"""
     kind = entry["kind"]
     channel = bot.get_channel(entry["channel"]) or await bot.fetch_channel(entry["channel"])
-    files = await asyncio.to_thread(build_board_files, kind)
+    files = (await asyncio.to_thread(build_board_files, kind))[::-1]
     content = f"🕐 最終更新: <t:{int(time.time())}:R>（毎日0時・日本時間に自動更新）"
     if kind.startswith("m_"):
         content += f"\n📅 {current_month()} の記録（毎月1日にリセット）"
-    if entry.get("message"):
+    contents = [""] * (len(files) - 1) + [content]
+    old = board_messages(entry)
+    if len(old) == len(files):
         try:
-            await channel.get_partial_message(entry["message"]).edit(content=content, attachments=files)
+            for mid, f, c in zip(old, files, contents):
+                await channel.get_partial_message(mid).edit(content=c, attachments=[f])
             return False
         except discord.NotFound:
-            files = await asyncio.to_thread(build_board_files, kind)
-    entry["message"] = (await channel.send(content, files=files)).id
+            files = (await asyncio.to_thread(build_board_files, kind))[::-1]
+    for mid in old:
+        try:
+            await channel.get_partial_message(mid).delete()
+        except discord.HTTPException:
+            pass
+    entry.pop("message", None)
+    entry["messages"] = []
+    for f, c in zip(files, contents):
+        entry["messages"].append((await channel.send(c or None, file=f)).id)
     return True
 
 
@@ -883,10 +899,11 @@ async def post_new_boards():
         boards = load_boards()
         changed = False
         for key, entry in boards.items():
-            if not entry.get("message"):
+            if not board_messages(entry):
                 try:
                     changed |= await post_board(entry)
                 except Exception as e:
+                    changed = True  # 途中まで投稿した分のIDを残す
                     print(f"⚠️ {key} ランキングの投稿に失敗: {e}")
         if changed:
             save_boards(boards)
@@ -907,6 +924,7 @@ async def run_ranking_update(guild_id: int | None = None):
             try:
                 changed |= await post_board(entry)
             except Exception as e:
+                changed = True  # 途中まで投稿した分のIDを残す
                 print(f"⚠️ {key} ランキングの投稿に失敗: {e}")
         if changed:
             save_boards(boards)
@@ -925,17 +943,18 @@ async def rankingchannel(interaction: discord.Interaction, kind: app_commands.Ch
         old = boards.get(key) or {}
         entry = {"kind": kind.value, "channel": interaction.channel_id}
         if old.get("channel") == interaction.channel_id:
-            entry["message"] = old.get("message")
+            entry["messages"] = board_messages(old)
         try:
             await post_board(entry)
         except Exception as e:
             await interaction.followup.send(f"⚠️ 投稿できませんでした: {e}", ephemeral=True)
             return
-        if old.get("message") and old.get("message") != entry["message"]:
-            try:
-                await bot.get_partial_messageable(old["channel"]).get_partial_message(old["message"]).delete()
-            except discord.HTTPException:
-                pass
+        if old and old.get("channel") != interaction.channel_id:
+            for mid in board_messages(old):
+                try:
+                    await bot.get_partial_messageable(old["channel"]).get_partial_message(mid).delete()
+                except discord.HTTPException:
+                    pass
         boards[key] = entry
         save_boards(boards)
     await interaction.followup.send(f"✅ このチャンネルに {kind.name} ランキングを投稿しました。毎日0時（日本時間）に更新します。", ephemeral=True)
