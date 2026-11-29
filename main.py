@@ -769,13 +769,19 @@ REFRESH_WORKERS = 8
 BOARD_SIZE, BOARD_PAGE = 100, 25
 
 
-def refresh_one(r):
+REFRESH_RETRIES = 5
+
+
+def refresh_one(r) -> bool:
+    """取得できなかったら False（Auroraの回数制限など）。"""
     try:
         s = fetch_ranking_stats(r["uuid"])
         if s:
             update_stats(r["uuid"], fetch_current_name(r["uuid"]) or r["mcid"], *s)
+        return True
     except Exception as e:
         print(f"⚠️ {r['mcid']} の更新に失敗: {e}")
+        return False
 
 
 URCHIN_KEY = "".join(os.environ.get("URCHIN_API_KEY", "").split())
@@ -802,7 +808,16 @@ def fetch_cheater_tags(uuids: list[str]) -> dict:
 def refresh_all_registrations():
     regs = get_all_registrations()
     with ThreadPoolExecutor(REFRESH_WORKERS) as pool:
-        list(pool.map(refresh_one, regs))
+        failed = [r for r, ok in zip(regs, pool.map(refresh_one, regs)) if not ok]
+    # Auroraの回数制限に当たった人は、間を空けて少人数ずつ取り直す
+    for attempt in range(1, REFRESH_RETRIES + 1):
+        if not failed:
+            break
+        time.sleep(30 * attempt)
+        with ThreadPoolExecutor(2) as pool:
+            failed = [r for r, ok in zip(failed, pool.map(refresh_one, failed)) if not ok]
+    if failed:
+        print(f"⚠️ {len(failed)}人の戦績を取り直せませんでした")
     if URCHIN_KEY:
         try:
             set_tags(fetch_cheater_tags([r["uuid"] for r in regs]))
